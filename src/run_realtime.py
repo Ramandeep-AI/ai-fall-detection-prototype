@@ -1,196 +1,134 @@
-from pathlib import Path
-from collections import deque
+"""Realtime fall detection from the webcam.
+
+Usage:
+    python -m src.run_realtime            # sequence model if present
+    python -m src.run_realtime frame      # per-frame model
+    python -m src.run_realtime window     # sequence model, "person down" labels
+    python -m src.run_realtime motion     # sequence model, fall-motion labels
+                                          # (stays quiet on deliberate lie-downs)
+
+Feature extraction is imported from features.py - the exact code used in
+training - and the vote smoothing runs over a time window, so behaviour does
+not depend on the webcam frame rate. Once triggered, the alarm is held for
+5 s. Press 'q' to quit.
+"""
+import sys
 import time
+from collections import deque
+from pathlib import Path
 
 import cv2
+import joblib
 import mediapipe as mp
 import numpy as np
-import joblib
 
+from .features import (TemporalTracker, VoteSmoother, WindowFeaturizer,
+                       extract_static)
 
-# --------------------
-# Paths & constants
-# --------------------
 ROOT_DIR = Path(__file__).resolve().parents[1]
-MODELS_DIR = ROOT_DIR / "models"
-MODEL_PATH = MODELS_DIR / "fall_detector_rf.pkl"
-
-FALL_LABEL = 1
-NO_FALL_LABEL = 0
+MODELS = {
+    "frame": ROOT_DIR / "models" / "fall_detector_frame.pkl",
+    "window": ROOT_DIR / "models" / "fall_detector_window.pkl",
+    "motion": ROOT_DIR / "models" / "fall_detector_window_motion.pkl",
+}
 
 WINDOW_NAME = "AI Fall Detection - Realtime"
-
-# Smoothing: how many recent frames to consider and threshold for fall
-PREDICTION_WINDOW = 10
-FALL_PROB_THRESHOLD = 0.6  # 60% of last N frames predicted as fall
-
+ALARM_HOLD_SEC = 5.0  # keep FALL DETECTED on screen after a trigger
 
 mp_pose = mp.solutions.pose
 
 
-# --------------------
-# Feature extraction (same as in preprocess.py)
-# --------------------
-def extract_features(results, image_shape):
-    """
-    Extract simple pose-based features from MediaPipe Pose results.
-    Must match features used in training.
-    """
-    height, width, _ = image_shape
-    landmarks = results.pose_landmarks.landmark
-
-    def get_point(idx):
-        lm = landmarks[idx]
-        return np.array([lm.x * width, lm.y * height], dtype=np.float32)
-
-    left_shoulder = get_point(mp_pose.PoseLandmark.LEFT_SHOULDER)
-    right_shoulder = get_point(mp_pose.PoseLandmark.RIGHT_SHOULDER)
-    left_hip = get_point(mp_pose.PoseLandmark.LEFT_HIP)
-    right_hip = get_point(mp_pose.PoseLandmark.RIGHT_HIP)
-
-    mid_shoulder = (left_shoulder + right_shoulder) / 2.0
-    mid_hip = (left_hip + right_hip) / 2.0
-
-    vec = mid_shoulder - mid_hip  # [dx, dy]
-
-    angle_rad = np.arctan2(abs(vec[0]), abs(vec[1]) + 1e-6)
-    torso_angle_deg = float(np.degrees(angle_rad))
-
-    hip_y_norm = float(mid_hip[1] / height)
-    shoulder_y_norm = float(mid_shoulder[1] / height)
-
-    xs = np.array([lm.x for lm in landmarks], dtype=np.float32) * width
-    ys = np.array([lm.y for lm in landmarks], dtype=np.float32) * height
-
-    bbox_w_norm = float((xs.max() - xs.min()) / width)
-    bbox_h_norm = float((ys.max() - ys.min()) / height)
-
-    return [
-        torso_angle_deg,
-        hip_y_norm,
-        shoulder_y_norm,
-        bbox_w_norm,
-        bbox_h_norm,
-    ]
+def pick_model_path():
+    choice = sys.argv[1] if len(sys.argv) > 1 else None
+    if choice is not None:
+        if choice not in MODELS:
+            raise SystemExit(f"Unknown model '{choice}' "
+                             f"(use one of: {', '.join(MODELS)})")
+        return MODELS[choice]
+    return MODELS["window"] if MODELS["window"].exists() else MODELS["frame"]
 
 
-# --------------------
-# Main realtime loop
-# --------------------
 def main():
-    # Load model
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(f"Model not found at {MODEL_PATH}. Train it first.")
+    model_path = pick_model_path()
+    if not model_path.exists():
+        raise FileNotFoundError(f"Model not found at {model_path}. "
+                                f"Run: python -m src.train_model")
+    bundle = joblib.load(model_path)
+    model = bundle["model"]
+    model_type = bundle.get("type", "frame")
+    fall_index = list(model.classes_).index(1)
+    print(f"[INFO] Loaded '{model_type}' model trained on "
+          f"{bundle['n_videos']} videos ({bundle['n_rows']} frames)")
 
-    print(f"[INFO] Loading model from {MODEL_PATH}")
-    model = joblib.load(MODEL_PATH)
-
-    # Some sklearn models may not have predict_proba (ours does, but just in case)
-    has_proba = hasattr(model, "predict_proba")
-
-    # Open webcam
     cap = cv2.VideoCapture(0)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     if not cap.isOpened():
         raise RuntimeError("Could not open webcam. Check camera permissions.")
-
     print("[INFO] Webcam opened. Press 'q' to quit.")
 
-    # For smoothing predictions
-    recent_preds = deque(maxlen=PREDICTION_WINDOW)
+    tracker = TemporalTracker()
+    featurizer = WindowFeaturizer() if model_type == "window" else None
+    smoother = VoteSmoother(bundle["smoothing"])
+    frame_times = deque(maxlen=30)
+    alarm_until = 0.0  # latch: alarm stays on until this timestamp
 
-    with mp_pose.Pose(
-        static_image_mode=False,
-        model_complexity=1,
-        enable_segmentation=False,
-        min_detection_confidence=0.5,
-        min_tracking_confidence=0.5,
-    ) as pose:
-
+    with mp_pose.Pose(static_image_mode=False, model_complexity=1,
+                      enable_segmentation=False,
+                      min_detection_confidence=0.5,
+                      min_tracking_confidence=0.5) as pose:
         while True:
             ret, frame = cap.read()
             if not ret:
                 print("[WARN] Failed to read frame from webcam.")
                 break
+            now = time.monotonic()
+            frame_times.append(now)
 
-            # Flip horizontally for natural feel
-            frame = cv2.flip(frame, 1)
-            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            results = pose.process(frame_rgb)
+            frame = cv2.flip(frame, 1)  # mirror for natural feel
+            results = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
-            fall_prob_display = 0.0
-            fall_flag = False
-            status_text = "NO FALL"
-            status_color = (0, 255, 0)  # green
-
+            fall_prob = 0.0
             if results.pose_landmarks:
-                # Draw pose
                 mp.solutions.drawing_utils.draw_landmarks(
-                    frame,
-                    results.pose_landmarks,
-                    mp_pose.POSE_CONNECTIONS,
-                )
+                    frame, results.pose_landmarks, mp_pose.POSE_CONNECTIONS)
 
-                features = extract_features(results, frame.shape)
-                X = np.array(features, dtype=np.float32).reshape(1, -1)
+                feats = tracker.update(now, extract_static(results, frame.shape))
+                if feats is not None and featurizer is not None:
+                    feats = featurizer.update(now, feats)  # window statistics
+                if feats is not None:  # None during warm-up
+                    X = np.array(feats, dtype=np.float32).reshape(1, -1)
+                    fall_prob = float(model.predict_proba(X)[0][fall_index])
+                    if smoother.update(now, fall_prob):
+                        alarm_until = now + ALARM_HOLD_SEC
+            else:
+                tracker.reset()  # person left the frame; restart history
+                if featurizer is not None:
+                    featurizer.reset()
 
-                if has_proba:
-                    proba = model.predict_proba(X)[0]
-                    # proba[1] corresponds to label 1 (fall) if classes_ is [0,1]
-                    if hasattr(model, "classes_"):
-                        # Ensure we pick the probability of FALL_LABEL
-                        fall_index = int(np.where(model.classes_ == FALL_LABEL)[0][0])
-                    else:
-                        fall_index = 1
-                    fall_prob = float(proba[fall_index])
-                    fall_prob_display = fall_prob
-                    recent_preds.append(fall_prob > 0.5)
-                else:
-                    pred_label = int(model.predict(X)[0])
-                    recent_preds.append(pred_label == FALL_LABEL)
-                    fall_prob = sum(recent_preds) / max(len(recent_preds), 1)
-                    fall_prob_display = fall_prob
-
-                # Smooth decision over last N frames
-                if recent_preds:
-                    fall_ratio = sum(recent_preds) / len(recent_preds)
-                    if fall_ratio >= FALL_PROB_THRESHOLD:
-                        fall_flag = True
-
-            # Decide final status text / colour
+            fall_flag = now < alarm_until
             if fall_flag:
-                status_text = "FALL DETECTED"
-                status_color = (0, 0, 255)  # red
+                status, color = "FALL DETECTED", (0, 0, 255)
+            else:
+                status, color = "NO FALL", (0, 255, 0)
 
-            # Overlay UI
+            fps = 0.0
+            if len(frame_times) > 1:
+                fps = (len(frame_times) - 1) / (frame_times[-1] - frame_times[0])
+
             h, w, _ = frame.shape
             cv2.rectangle(frame, (0, 0), (w, 60), (0, 0, 0), thickness=-1)
-
-            cv2.putText(
-                frame,
-                status_text,
-                (10, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.1,
-                status_color,
-                3,
-                cv2.LINE_AA,
-            )
-
-            cv2.putText(
-                frame,
-                f"Fall prob: {fall_prob_display:.2f}",
-                (10, h - 20),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (255, 255, 255),
-                2,
-                cv2.LINE_AA,
-            )
+            cv2.putText(frame, status, (10, 40), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.1, color, 3, cv2.LINE_AA)
+            cv2.putText(frame, f"FPS: {fps:.1f}", (w - 160, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
+                        cv2.LINE_AA)
+            cv2.putText(frame, f"Fall prob: {fall_prob:.2f}", (10, h - 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
+                        cv2.LINE_AA)
 
             cv2.imshow(WINDOW_NAME, frame)
-
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord("q"):
+            if cv2.waitKey(1) & 0xFF == ord("q"):
                 print("[INFO] Quitting realtime detection.")
                 break
 
