@@ -1,80 +1,158 @@
-# Real-Time Fall Detection Prototype
+# Real-Time Fall Detection
 
-Lightweight real-time fall detection prototype built using OpenCV, MediaPipe Pose, and a Random Forest classifier.  
-Runs on CPU and demonstrates an early-stage engineering feasibility pipeline for assistive safety monitoring.
+Real-time fall detection prototype built with OpenCV, MediaPipe Pose, and
+Random Forest classification. Runs entirely on CPU and demonstrates an
+interpretable, privacy-aware pipeline for assistive safety monitoring.
 
 This is a research prototype and **not a medical device**.
 
----
-
-## Project Overview
-
-The system explores whether interpretable biomechanical features derived from pose estimation can support real-time fall detection in a lightweight, privacy-aware pipeline.
-
-Design goals:
-
-- CPU-only real-time operation
-- Interpretable feature logic
-- Reduced identity exposure using pose landmarks instead of raw video
-- Temporal smoothing to reduce false alarms
-- Predictable and explainable behavior
-
-The prototype prioritises engineering feasibility and system design over raw performance.
+![System architecture](outputs/screenshots/system_architecture.png)
 
 ---
 
-## System Pipeline
+## Overview
 
-1. Pose estimation using MediaPipe
-2. Feature extraction from body landmarks
-3. Temporal smoothing across frames
-4. Random Forest classification
-5. Real-time alert logic
+The system explores whether interpretable biomechanical features derived from
+pose estimation can support real-time fall detection in a lightweight
+pipeline:
 
-The architecture is intentionally simple and interpretable to support analysis and future iteration.
+1. **Pose estimation** — MediaPipe Pose (33 landmarks per frame, CPU-only)
+2. **Feature extraction** — 6 postural features plus 3 time-based velocity
+   features, computed identically in training and inference from a single
+   shared module
+3. **Classification** — Random Forest over per-frame features or over
+   1.5-second window statistics (sequence models)
+4. **Temporal smoothing** — a time-windowed vote turns per-frame
+   probabilities into a stable alarm with a 5-second latch
 
----
-
-## Repository Structure
-
+Design goals: CPU-only real-time operation, interpretable feature logic,
+reduced identity exposure (pose landmarks rather than raw video), and
+predictable, explainable behaviour.
 
 ---
 
 ## Dataset
 
-The prototype uses a small subset of the public LE2I fall detection dataset for feasibility testing.
+Training uses the public [Le2i fall detection dataset](https://www.kaggle.com/datasets/tuyenldvn/falldataset-imvia)
+(Charfi et al., 2013), which is **not included in this repository**. To
+reproduce feature extraction, download the dataset and point the pipeline at
+it:
 
-- 12 fall videos
-- 16 non-fall videos
+```bash
+export LE2I_DIR="/path/to/le2i/archive"
+python -m src.preprocess
+```
 
-This dataset is used strictly for engineering experimentation.
+Pre-extracted features (`data/processed/features.csv`) and trained models
+(`models/`) are included, so training, evaluation, and the live demo run
+without the dataset.
+
+**186 of the 190 videos are used** (126 fall / 60 no-fall) across four
+scenes: Coffee room, Home, Lecture room, and Office. Labels come from the
+per-frame fall windows in the Le2i annotation files where available (130
+videos, including one file with a malformed layout that is handled
+explicitly). The Lecture room and Office scenes ship without annotations, so
+all 59 of their videos were reviewed frame by frame: 29 falls received
+manually annotated fall windows and the remainder were verified fall-free.
+Exclusions: 3 byte-identical duplicates and 1 ambiguous video.
+
+Only the fall itself (plus 2 s of lying afterwards) is labeled positive;
+pre-fall activity is negative and ambiguous late post-fall frames are
+excluded. Le2i format is 320x240 @ 25 fps, with the Home scenes at 24 fps
+and some clips at 320x180 — all temporal logic is defined in seconds, so
+mixed frame rates and a variable-rate webcam are handled uniformly.
+
+---
+
+## Models and results
+
+Evaluation uses 5-fold cross-validation **grouped by video** — no video
+contributes frames to both training and test folds — with event-level
+metrics that simulate the realtime alarm on held-out videos.
+
+| Model | Positive class | Falls detected | Median latency | No-fall videos with false alarm |
+|---|---|---|---|---|
+| `frame` | fall + lying | 120/126 (95.2%) | 0.51 s | 4/60 |
+| `window` (default) | fall + lying | **121/126 (96.0%)** | 0.58 s | 7/60 |
+| `motion` | fall movement only | 113/126 (89.7%) | 0.58 s | **3/60** |
+
+- The `frame` and `window` models treat lying on the floor immediately after
+  a fall as positive — maximum sensitivity, but a deliberate lie-down also
+  raises the alarm.
+- The `motion` model is trained on the fall movement only, so it
+  distinguishes falling from deliberately lying down (verified on a held-out
+  slow lie-down video: no alarm, peak probability 0.17), at the cost of
+  missing falls whose motion the pose estimator never observed.
+- Remaining misses across all models trace to pose-estimation dropout during
+  the fall: occlusion behind furniture, motion blur, and low-resolution
+  clips.
+
+Frame-level out-of-fold metrics: `frame` 0.974 accuracy / 0.91 fall F1;
+`window` 0.979 / 0.93; `motion` 0.986 accuracy / 0.87 fall recall.
+
+---
+
+## Repository structure
+
+```
+src/
+  le2i.py                dataset inventory, annotation parsing, labeling policy
+  features.py            shared feature extraction, temporal tracking, smoothing
+  preprocess.py          dataset -> data/processed/features.csv
+  train_model.py         per-frame model: grouped CV + event metrics
+  train_window_model.py  sequence models ("down" and "motion" label policies)
+  run_realtime.py        webcam demo
+data/processed/          extracted features (committed)
+models/                  trained model bundles (committed)
+outputs/screenshots/     architecture diagram
+```
+
+---
+
+## Getting started
+
+```bash
+python3.10 -m venv env
+source env/bin/activate
+pip install -r requirements.txt
+```
+
+```bash
+# verify dataset access (requires the Le2i dataset, see above)
+python -m src.le2i
+
+# regenerate features from the dataset (~10 min, optional)
+python -m src.preprocess
+
+# train and evaluate
+python -m src.train_model
+python -m src.train_window_model            # "down" policy
+python -m src.train_window_model motion     # "motion" policy
+
+# live webcam demo (no dataset required)
+python -m src.run_realtime                  # or: frame | window | motion
+```
 
 ---
 
 ## Limitations
 
-- Small dataset intended for feasibility exploration
-- Not validated for clinical or healthcare deployment
-- Prototype only, not a safety-certified system
-- Performance metrics are illustrative
-- No real patient data used
-
-This project does **not** claim medical effectiveness.
+- Pose-estimation dropout during falls is the dominant failure mode; a fall
+  detector is blind whenever the pose estimator is.
+- Le2i contains staged falls by a small number of actors under fixed,
+  elevated cameras; webcam viewpoints differ, so domain shift is expected.
+- Not validated for clinical or healthcare deployment.
 
 ---
 
-## Purpose
+## Dataset citation
 
-The purpose of this repository is to demonstrate early-stage engineering design, real-time pipeline construction, and interpretable machine learning integration in a safety-sensitive context.
-
-It is a technical prototype, not a healthcare product.
-
----
+> I. Charfi, J. Mitéran, J. Dubois, M. Atri, R. Tourki, "Optimised
+> spatio-temporal descriptors for real-time fall detection: comparison of
+> SVM and Adaboost based classification", Journal of Electronic Imaging,
+> 22(4), 2013.
 
 ## Author
 
-Ramandeep Singh  
-Independent Computer Vision Engineer  
-MSc Advanced Computer Science
-
-GitHub: https://github.com/Ramandeep-AI/ai-fall-detection-prototype
+Ramandeep Singh — Independent Computer Vision Engineer, MSc Advanced Computer
+Science
