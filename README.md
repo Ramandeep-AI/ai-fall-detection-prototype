@@ -135,6 +135,23 @@ python -m src.run_realtime                  # or: frame | window | motion
 
 ---
 
+## Cloud integration
+
+Detected falls can be reported to the
+[FallWatch platform](https://github.com/Ramandeep-AI/fallwatch-platform)
+(REST API + PostgreSQL + analytics dashboard, deployed on AWS). Reporting is
+off by default and enabled with a single environment variable:
+
+```bash
+FALLWATCH_API_URL=http://<fallwatch-server>:8000 python -m src.run_realtime
+```
+
+When the alarm fires, event metadata (type, confidence, device, timestamp)
+is POSTed from a background thread with retry logic — the video loop never
+blocks on the network, and no video leaves the device.
+
+---
+
 ## Limitations
 
 - Pose-estimation dropout during falls is the dominant failure mode; a fall

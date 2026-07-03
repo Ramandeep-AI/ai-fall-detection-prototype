@@ -22,6 +22,7 @@ import joblib
 import mediapipe as mp
 import numpy as np
 
+from . import cloud
 from .features import (TemporalTracker, VoteSmoother, WindowFeaturizer,
                        extract_static)
 
@@ -100,6 +101,8 @@ def main():
                     X = np.array(feats, dtype=np.float32).reshape(1, -1)
                     fall_prob = float(model.predict_proba(X)[0][fall_index])
                     if smoother.update(now, fall_prob):
+                        if now >= alarm_until:  # new episode, not an extension
+                            cloud.report_fall(fall_prob)
                         alarm_until = now + ALARM_HOLD_SEC
             else:
                 tracker.reset()  # person left the frame; restart history
