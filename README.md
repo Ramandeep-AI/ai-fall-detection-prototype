@@ -143,8 +143,13 @@ Detected falls can be reported to the
 off by default and enabled with a single environment variable:
 
 ```bash
-FALLWATCH_API_URL=http://<fallwatch-server>:8000 python -m src.run_realtime
+FALLWATCH_API_URL=http://<fallwatch-server>:8000 \
+FALLWATCH_API_KEY=<key> \
+python -m src.run_realtime
 ```
+
+(`FALLWATCH_API_KEY` is required when the platform enforces write
+authentication.)
 
 When the alarm fires, event metadata (type, confidence, device, timestamp)
 is POSTed from a background thread with retry logic — the video loop never
