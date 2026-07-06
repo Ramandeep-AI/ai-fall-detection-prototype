@@ -7,6 +7,13 @@ waits on the network. Only event metadata leaves this machine; video does not.
 
 Usage:
     FALLWATCH_API_URL=http://<server>:8000 python -m src.run_realtime
+
+Set FALLWATCH_API_KEY as well when the platform enforces write
+authentication.
+
+NOTE: a copy of this client lives in the platform repo as
+detection/api_client.py - keep the two in sync when changing the payload or
+authentication.
 """
 import logging
 import os
@@ -16,15 +23,12 @@ import time
 import requests
 
 API_URL = os.environ.get("FALLWATCH_API_URL")
+API_KEY = os.environ.get("FALLWATCH_API_KEY")
 DEVICE_ID = int(os.environ.get("FALLWATCH_DEVICE_ID", "1"))
 PERSON_ID = int(os.environ.get("FALLWATCH_PERSON_ID", "1"))
 
 MAX_RETRIES = 3
 logger = logging.getLogger("fallwatch.client")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-
-if API_URL:
-    logger.info("cloud reporting enabled -> %s (device %s)", API_URL, DEVICE_ID)
 
 
 def enabled() -> bool:
@@ -38,10 +42,11 @@ def _post_event(confidence: float) -> None:
         "event_type": "fall",
         "confidence": round(confidence, 3),
     }
+    headers = {"X-API-Key": API_KEY} if API_KEY else {}
     for attempt in range(MAX_RETRIES):
         try:
             resp = requests.post(f"{API_URL}/api/v1/events", json=payload,
-                                 timeout=5)
+                                 headers=headers, timeout=5)
             resp.raise_for_status()
             logger.info("fall reported to FallWatch: event id=%s",
                         resp.json()["id"])

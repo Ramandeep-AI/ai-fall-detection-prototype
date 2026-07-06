@@ -16,7 +16,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-ARCHIVE_DIR = Path(os.environ.get("LE2I_DIR", "/Volumes/T7 Shield/DOCUMENTS/archive"))
+# Point LE2I_DIR at your local copy of the Le2i dataset; defaults to a
+# repo-relative folder so no machine-specific path is baked in.
+ARCHIVE_DIR = Path(os.environ.get("LE2I_DIR", "data/le2i"))
 
 # scene name -> (videos dir, annotations dir or None)
 # Folder names are inconsistent in the distribution ("Annotations_files",

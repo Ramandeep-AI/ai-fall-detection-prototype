@@ -54,6 +54,9 @@ def extract_static(results, image_shape):
                + point(mp_pose.PoseLandmark.RIGHT_HIP)) / 2.0
 
     vec = mid_shoulder - mid_hip
+    # abs() on both components is deliberate: it folds the angle into 0-90
+    # degrees ("how horizontal is the torso"), direction-agnostic. Computed
+    # in pixel space (not normalized coords) so it is aspect-ratio-aware.
     torso_angle_deg = float(np.degrees(np.arctan2(abs(vec[0]), abs(vec[1]) + 1e-6)))
 
     xs = np.array([lm.x for lm in landmarks], dtype=np.float32) * width

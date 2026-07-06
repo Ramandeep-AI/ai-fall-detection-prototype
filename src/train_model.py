@@ -34,7 +34,8 @@ DETECT_MARGIN_SEC = 3.0  # alarm within [fall_start, fall_end + margin] counts
 
 
 def load_dataset():
-    rows = list(csv.DictReader(open(FEATURES_FILE)))
+    with open(FEATURES_FILE) as f:
+        rows = list(csv.DictReader(f))
     X = np.array([[float(r[k]) for k in FEATURE_NAMES] for r in rows], np.float32)
     y = np.array([int(r["label"]) for r in rows])
     n_videos = len({(r["scene"], r["video"]) for r in rows})

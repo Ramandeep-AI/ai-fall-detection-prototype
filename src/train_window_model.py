@@ -50,8 +50,17 @@ def label_for(r, policy):
 
 
 def build_window_dataset(policy):
-    """Turn per-frame rows into per-window rows (one per emitting frame)."""
-    rows = list(csv.DictReader(open(FEATURES_FILE)))
+    """Turn per-frame rows into per-window rows (one per emitting frame).
+
+    Known limitation: features.csv only contains frames where pose detection
+    succeeded and the label was not excluded, so the stream fed to
+    WindowFeaturizer here has small gaps that the continuous realtime stream
+    does not. Window statistics near fall boundaries can therefore differ
+    slightly between training and inference. Fixing this requires emitting
+    excluded/warm-up rows during preprocessing and retraining.
+    """
+    with open(FEATURES_FILE) as f:
+        rows = list(csv.DictReader(f))
     by_video = defaultdict(list)
     for r in rows:
         by_video[(r["scene"], r["video"])].append(r)

@@ -12,6 +12,7 @@ training - and the vote smoothing runs over a time window, so behaviour does
 not depend on the webcam frame rate. Once triggered, the alarm is held for
 5 s. Press 'q' to quit.
 """
+import logging
 import sys
 import time
 from collections import deque
@@ -50,6 +51,14 @@ def pick_model_path():
 
 
 def main():
+    # configure logging here rather than at import so library users of these
+    # modules never get a surprise root-logger configuration
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    if cloud.enabled():
+        print(f"[INFO] Cloud reporting enabled -> {cloud.API_URL} "
+              f"(device {cloud.DEVICE_ID})")
+
     model_path = pick_model_path()
     if not model_path.exists():
         raise FileNotFoundError(f"Model not found at {model_path}. "
