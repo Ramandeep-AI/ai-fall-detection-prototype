@@ -137,8 +137,8 @@ python -m src.run_realtime                  # or: frame | window | motion
 
 ## Cloud integration
 
-**[▶ 55-second live demo](https://youtu.be/b-rTquYopj0)** — a real (controlled,
-onto a mattress) fall detected by this model, reported to the FallWatch
+**[▶ 55-second live demo](https://youtu.be/b-rTquYopj0)** — a real (controlled)
+fall detected by this model, reported to the FallWatch
 platform on AWS, alerted on the live dashboard, and acknowledged.
 
 Detected falls can be reported to the
