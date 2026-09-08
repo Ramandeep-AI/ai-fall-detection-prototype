@@ -101,10 +101,12 @@ src/
   preprocess.py          dataset -> data/processed/features.csv
   train_model.py         per-frame model: grouped CV + event metrics
   train_window_model.py  sequence models ("down" and "motion" label policies)
+  explain_shap.py        SHAP feature attribution for the shipped window model
   run_realtime.py        webcam demo
 data/processed/          extracted features (committed)
 models/                  trained model bundles (committed)
 outputs/screenshots/     architecture diagram
+outputs/shap/            SHAP plots (global and three local cases)
 ```
 
 ---
@@ -158,6 +160,36 @@ authentication.)
 When the alarm fires, event metadata (type, confidence, device, timestamp)
 is POSTed from a background thread with retry logic — the video loop never
 blocks on the network, and no video leaves the device.
+
+---
+
+## What the model relies on (SHAP)
+
+`python -m src.explain_shap` runs `shap.TreeExplainer` (exact Shapley values
+for tree ensembles) over the shipped `window` model and writes five plots to
+`outputs/shap/`. The explanation is computed on the training windows, so it
+describes what the model uses, not held-out accuracy.
+
+Globally, the largest contributions come from how low the shoulders and hips
+end up in the window, how flat the body silhouette becomes, and the peak
+downward hip speed. In other words the model has learned a two-part rule:
+the person ends up low, and got there fast. Position alone is not enough,
+which the local cases show.
+
+- `case_true_fall.png`: a confidently detected fall, every signal agreeing.
+- `case_liedown.png`: the deliberate lie-down in Office video 11 scores
+  p = 0.065. The position features push towards an alarm (the person is low
+  in the frame), but near-zero downward hip speed and a torso that never
+  swings through horizontal overrule them.
+- `case_missed_fall.png`: the weakest-scored real fall. The pose stream the
+  model saw contains almost no fall: the silhouette stayed tall and the
+  shoulders never registered low. This is MediaPipe pose dropout during the
+  fall itself, and it is the dominant failure mode listed under Limitations.
+  Fixing it lives upstream of the classifier.
+
+Caveats: the lie-down video is part of the training pool of the shipped
+model (it was held out only for the behavioural test reported above), and
+SHAP describes the model's dependence on features, not causation.
 
 ---
 
